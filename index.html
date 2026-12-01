@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#101015" />
+    <link rel="icon" href="data:," />
+    <meta name="description" content="ブラウザで音を並べて、16ステップのループをつくろう。" />
+    <title>ループ工房 — Loop Koubou</title>
+    <style>
+      #boot-error { position: fixed; inset: 0; z-index: 999; box-sizing: border-box; overflow: auto; padding: 10vh 8vw; background: #151019; color: #fff; font: 1rem/1.6 system-ui, sans-serif; }
+      #boot-error p { overflow-wrap: anywhere; }
+    </style>
+    <script>
+      (() => {
+        let ready = false;
+        let failed = false;
+        const show = (reason) => {
+          failed = true;
+          const overlay = document.getElementById('boot-error');
+          if (!overlay) {
+            document.addEventListener('DOMContentLoaded', () => show(reason), { once: true });
+            return;
+          }
+          overlay.querySelector('p').textContent = String(reason);
+          overlay.hidden = false;
+        };
+        const timeout = setTimeout(() => {
+          if (!ready && !failed) show('Application startup timed out.');
+        }, 8000);
+        addEventListener('error', (event) => {
+          if (!ready) show(event.message || 'An application resource failed to load.');
+        }, true);
+        addEventListener('unhandledrejection', (event) => {
+          if (!ready) show(event.reason);
+        });
+        window.loopReady = () => {
+          ready = true;
+          clearTimeout(timeout);
+          document.getElementById('boot-error').hidden = true;
+        };
+      })();
+    </script>
+  </head>
+  <body>
+    <aside id="boot-error" role="alert" hidden>
+      <h1>起動エラー <small>Startup error</small></h1>
+      <p></p>
+      <button type="button" onclick="location.reload()">再読み込み Reload</button>
+    </aside>
+
+    <main class="studio">
+      <header class="masthead">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+          <div><h1>ループ工房</h1><p>LOOP KOUBOU</p></div>
+        </div>
+        <div class="scope">
+          <span>波形 <small>WAVEFORM</small></span>
+          <canvas id="waveform" aria-label="波形 Waveform" role="img"></canvas>
+        </div>
+      </header>
+
+      <section class="panel transport" aria-label="再生設定 Playback controls">
+        <div class="play-control">
+          <button class="play" id="play" type="button" aria-keyshortcuts="Space">
+            <span id="play-icon" aria-hidden="true">▶</span><span><strong id="play-ja">再生</strong><small id="play-en">PLAY</small></span>
+          </button>
+        </div>
+        <label class="range-control" for="bpm">
+          <span class="field-label">テンポ <small>BPM</small><output id="bpm-value" for="bpm"></output></span>
+          <input id="bpm" type="range" min="80" max="160" value="120" />
+        </label>
+        <label class="range-control" for="swing">
+          <span class="field-label">スウィング <small>SWING</small><output id="swing-value" for="swing"></output></span>
+          <input id="swing" type="range" min="0" max="50" value="0" />
+        </label>
+        <label class="select-control scale" for="scale">
+          <span class="field-label">音階 <small>SCALE</small></span>
+          <select id="scale">
+            <option value="major">C メジャーペンタ</option>
+            <option value="minor">C マイナーペンタ</option>
+            <option value="chromatic">C クロマチック</option>
+          </select>
+        </label>
+      </section>
+
+      <section class="panel sequencer" aria-labelledby="sequence-title">
+        <div class="panel-header">
+          <h2 id="sequence-title">ステップ <small>SEQUENCER</small></h2>
+          <div class="position" aria-label="再生位置 Playback position"><span id="position">––</span> / 16</div>
+        </div>
+        <p class="scroll-hint">横にスワイプ <small>Swipe for all 16 steps</small> <span aria-hidden="true">↔</span></p>
+        <div class="grid-scroll" tabindex="0" role="region" aria-label="16 ステップ × 8 トラック / 16 steps × 8 tracks">
+          <div id="grid" class="grid"></div>
+        </div>
+        <div class="sequence-footer">
+          <p>セルをタップして音を配置 <small>Tap a cell to place a note</small></p>
+          <span><kbd>Space</kbd> 再生・停止 <small>Play / Stop</small></span>
+        </div>
+      </section>
+
+      <section class="panel library" aria-labelledby="library-title">
+        <div class="panel-header"><h2 id="library-title">パターン <small>PATTERNS</small></h2></div>
+        <div class="library-body">
+          <label class="select-control" for="preset">
+            <span class="field-label">プリセット <small>PRESET</small></span>
+            <select id="preset"><option value="">パターンを選択 / Choose pattern</option></select>
+          </label>
+          <div class="actions">
+            <button id="random" type="button"><span aria-hidden="true">⤨</span> ランダム <small>RANDOMISE</small></button>
+            <button id="clear" type="button">クリア <small>CLEAR</small></button>
+          </div>
+          <div class="slot-divider"></div>
+          <label class="select-control" for="slot">
+            <span class="field-label">保存スロット <small>SLOT</small></span>
+            <select id="slot"></select>
+          </label>
+          <label class="select-control" for="slot-name">
+            <span class="field-label">パターン名 <small>NAME</small></span>
+            <input id="slot-name" type="text" maxlength="40" placeholder="ループ名 / Loop name" />
+          </label>
+          <div class="actions">
+            <button id="save" type="button">保存 <small>SAVE</small></button>
+            <button id="load" type="button">読込 <small>LOAD</small></button>
+          </div>
+        </div>
+        <p id="slot-status" class="slot-status" role="status"></p>
+      </section>
+      <p id="audio-status" class="audio-status" role="alert" hidden></p>
+    </main>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

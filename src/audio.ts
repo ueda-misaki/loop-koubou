@@ -1,0 +1,169 @@
+import { note, STEPS, type Pattern, type Pitch, type Scale } from './patterns';
+
+const LOOKAHEAD = 0.1;
+const TICK_MS = 25;
+const hz = (midi: number) => 440 * 2 ** ((midi - 69) / 12);
+
+export class SequencerAudio {
+  readonly context = new AudioContext();
+  readonly analyser = this.context.createAnalyser();
+  private readonly master: DynamicsCompressorNode;
+  private readonly noise = this.context.createBuffer(1, this.context.sampleRate, this.context.sampleRate);
+  private bus: GainNode | null = null;
+  private timer = 0;
+  private nextTime = 0;
+  private nextStep = 0;
+  private playhead = -1;
+  private positions: { time: number; step: number }[] = [];
+
+  constructor() {
+    this.analyser.fftSize = 1024;
+    const compressor = this.context.createDynamicsCompressor();
+    compressor.threshold.value = -12;
+    compressor.ratio.value = 4;
+    compressor.connect(this.analyser).connect(this.context.destination);
+    this.master = compressor;
+    const data = this.noise.getChannelData(0);
+    for (let index = 0; index < data.length; index += 1) data[index] = Math.random() * 2 - 1;
+  }
+
+  async start(readPattern: () => Pattern): Promise<void> {
+    await this.context.resume();
+    const bus = this.context.createGain();
+    bus.gain.value = 0.7;
+    bus.connect(this.master);
+    this.bus = bus;
+    this.nextTime = this.context.currentTime + 0.04;
+    this.nextStep = 0;
+
+    const schedule = () => {
+      const now = this.context.currentTime;
+      if (this.nextTime < now) {
+        // If the main thread was suspended, avoid firing backlogged notes together.
+        this.nextTime = now + 0.02;
+      }
+
+      while (this.nextTime < now + LOOKAHEAD) {
+        const { bpm, swing, scale, steps } = readPattern();
+        const step = this.nextStep;
+        const time = this.nextTime;
+        const duration = (60 / bpm / 4) * (1 + (step % 2 === 0 ? 1 : -1) * swing / 100);
+        steps.forEach((row, track) => {
+          const pitch = row[step];
+          if (pitch !== null) this.voice(bus, track, pitch, scale, time, duration);
+        });
+        this.positions.push({ time, step });
+        if (this.positions.length > STEPS) this.positions.shift();
+        this.nextTime += duration;
+        this.nextStep = (step + 1) % STEPS;
+      }
+    };
+
+    schedule();
+    this.timer = window.setInterval(schedule, TICK_MS);
+  }
+
+  stop(): void {
+    window.clearInterval(this.timer);
+    if (this.bus) {
+      const bus = this.bus;
+      bus.gain.setTargetAtTime(0, this.context.currentTime, 0.006);
+      window.setTimeout(() => bus.disconnect(), 40);
+      this.bus = null;
+    }
+    this.positions = [];
+    this.playhead = -1;
+  }
+
+  currentStep(): number {
+    const now = this.context.getOutputTimestamp?.().contextTime ?? this.context.currentTime;
+    while (this.positions.length && this.positions[0].time <= now) {
+      this.playhead = this.positions.shift()!.step;
+    }
+    return this.playhead;
+  }
+
+  private envelope(
+    bus: GainNode, time: number, peak: number, attack: number, length: number,
+  ): GainNode {
+    const gain = this.context.createGain();
+    gain.gain.setValueAtTime(0, time);
+    gain.gain.linearRampToValueAtTime(peak, time + attack);
+    gain.gain.exponentialRampToValueAtTime(0.0001, time + length);
+    gain.connect(bus);
+    return gain;
+  }
+
+  private tone(
+    bus: GainNode, time: number, type: OscillatorType, frequency: number,
+    volume: number, attack: number, length: number, cutoff?: number, endFrequency?: number,
+  ): void {
+    const oscillator = this.context.createOscillator();
+    const gain = this.envelope(bus, time, volume, attack, length);
+    oscillator.type = type;
+    oscillator.frequency.setValueAtTime(frequency, time);
+    if (endFrequency) oscillator.frequency.exponentialRampToValueAtTime(endFrequency, time + 0.095);
+    if (cutoff) {
+      const filter = this.context.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(cutoff, time);
+      filter.frequency.exponentialRampToValueAtTime(cutoff * 0.35, time + length);
+      oscillator.connect(filter).connect(gain);
+    } else {
+      oscillator.connect(gain);
+    }
+    oscillator.onended = () => gain.disconnect();
+    oscillator.start(time);
+    oscillator.stop(time + length + 0.005);
+  }
+
+  private hiss(
+    bus: GainNode, time: number, type: BiquadFilterType, cutoff: number, volume: number, length: number,
+  ): void {
+    const source = this.context.createBufferSource();
+    const filter = this.context.createBiquadFilter();
+    source.buffer = this.noise;
+    filter.type = type;
+    filter.frequency.value = cutoff;
+    const gain = this.envelope(bus, time, volume, 0.002, length);
+    source.connect(filter).connect(gain);
+    source.onended = () => gain.disconnect();
+    source.start(time, Math.random() * 0.5, length);
+  }
+
+  private voice(bus: GainNode, track: number, pitch: Pitch, scale: Scale, time: number, step: number): void {
+    switch (track) {
+      case 0:
+        this.tone(bus, time, 'sine', 155, 0.95, 0.003, 0.29, undefined, 44);
+        break;
+      case 1:
+        this.tone(bus, time, 'triangle', 178, 0.22, 0.002, 0.10, undefined, 105);
+        this.hiss(bus, time, 'bandpass', 1600, 0.56, 0.16);
+        this.hiss(bus, time + 0.013, 'highpass', 1300, 0.24, 0.08);
+        break;
+      case 2:
+        this.hiss(bus, time, 'highpass', 8000, 0.26, 0.048);
+        break;
+      case 3:
+        this.hiss(bus, time, 'highpass', 5900, 0.29, 0.32);
+        break;
+      case 4:
+        this.tone(bus, time, 'sawtooth', hz(note(track, pitch, scale)), 0.40, 0.008, step * 1.1, 820);
+        break;
+      case 5:
+        this.tone(bus, time, 'square', hz(note(track, pitch, scale)), 0.16, 0.008, step * 1.25, 2200);
+        break;
+      case 6:
+        this.tone(bus, time, 'triangle', hz(note(track, pitch, scale)), 0.26, 0.003, 0.14);
+        this.tone(bus, time + step * 0.5, 'triangle', hz(note(track, pitch, scale, 2)), 0.15, 0.003, 0.11);
+        break;
+      case 7: {
+        const offsets = scale === 'chromatic' ? [0, 4, 7] : [0, 2, 3];
+        for (const offset of offsets) {
+          this.tone(bus, time, 'triangle', hz(note(track, pitch, scale, offset)), 0.135, 0.035, step * 3.1, 1450);
+        }
+        break;
+      }
+    }
+  }
+}
