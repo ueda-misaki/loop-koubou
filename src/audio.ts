@@ -2,6 +2,7 @@ import { note, STEPS, type Pattern, type Pitch, type Scale } from './patterns';
 
 const LOOKAHEAD = 0.1;
 const TICK_MS = 25;
+const RESUME_TIMEOUT_MS = 1500;
 const hz = (midi: number) => 440 * 2 ** ((midi - 69) / 12);
 
 export class SequencerAudio {
@@ -15,8 +16,9 @@ export class SequencerAudio {
   private nextStep = 0;
   private playhead = -1;
   private positions: { time: number; step: number }[] = [];
+  private readonly sources = new Map<AudioScheduledSourceNode, number>();
 
-  constructor() {
+  constructor(onPlaybackInterrupted: () => void) {
     this.analyser.fftSize = 1024;
     const compressor = this.context.createDynamicsCompressor();
     compressor.threshold.value = -12;
@@ -25,10 +27,44 @@ export class SequencerAudio {
     this.master = compressor;
     const data = this.noise.getChannelData(0);
     for (let index = 0; index < data.length; index += 1) data[index] = Math.random() * 2 - 1;
+
+    let recovering: GainNode | null = null;
+    const recover = async () => {
+      const bus = this.bus;
+      if (!bus || recovering === bus || this.context.state === 'running') return;
+      recovering = bus;
+      let timeout = 0;
+      try {
+        await Promise.race([
+          this.context.resume(),
+          new Promise<void>((resolve) => {
+            timeout = window.setTimeout(resolve, RESUME_TIMEOUT_MS);
+          }),
+        ]);
+      } catch {
+        // A rejected resume is handled by checking the context state below.
+      } finally {
+        window.clearTimeout(timeout);
+        if (recovering === bus) recovering = null;
+      }
+      if (this.bus === bus && !this.isRunning()) {
+        this.stop();
+        onPlaybackInterrupted();
+      }
+    };
+    this.context.addEventListener('statechange', () => void recover());
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') void recover();
+    });
+  }
+
+  private isRunning(): boolean {
+    return this.context.state === 'running';
   }
 
   async start(readPattern: () => Pattern): Promise<void> {
     await this.context.resume();
+    if (!this.isRunning()) throw new Error('Audio context is unavailable.');
     const bus = this.context.createGain();
     bus.gain.value = 0.7;
     bus.connect(this.master);
@@ -37,6 +73,7 @@ export class SequencerAudio {
     this.nextStep = 0;
 
     const schedule = () => {
+      if (!this.isRunning()) return;
       const now = this.context.currentTime;
       if (this.nextTime < now) {
         // If the main thread was suspended, avoid firing backlogged notes together.
@@ -65,14 +102,47 @@ export class SequencerAudio {
 
   stop(): void {
     window.clearInterval(this.timer);
+    this.cancelQueuedSources(this.context.currentTime);
+    this.sources.clear();
     if (this.bus) {
       const bus = this.bus;
-      bus.gain.setTargetAtTime(0, this.context.currentTime, 0.006);
-      window.setTimeout(() => bus.disconnect(), 40);
+      if (this.isRunning()) {
+        bus.gain.setTargetAtTime(0, this.context.currentTime, 0.006);
+        window.setTimeout(() => bus.disconnect(), 40);
+      } else {
+        bus.disconnect();
+      }
       this.bus = null;
     }
     this.positions = [];
     this.playhead = -1;
+  }
+
+  refreshPattern(): void {
+    const now = this.context.currentTime;
+    this.cancelQueuedSources(now);
+    const firstQueued = this.positions.findIndex(({ time }) => time >= now);
+    if (firstQueued === -1) return;
+    const { time, step } = this.positions[firstQueued];
+    this.nextTime = time;
+    this.nextStep = step;
+    this.positions.length = firstQueued;
+  }
+
+  private cancelQueuedSources(now: number): void {
+    for (const [source, time] of this.sources) {
+      if (time < now) continue;
+      source.stop(now);
+      this.sources.delete(source);
+    }
+  }
+
+  private trackSource(source: AudioScheduledSourceNode, gain: GainNode, time: number): void {
+    this.sources.set(source, time);
+    source.onended = () => {
+      this.sources.delete(source);
+      gain.disconnect();
+    };
   }
 
   currentStep(): number {
@@ -112,9 +182,9 @@ export class SequencerAudio {
     } else {
       oscillator.connect(gain);
     }
-    oscillator.onended = () => gain.disconnect();
     oscillator.start(time);
     oscillator.stop(time + length + 0.005);
+    this.trackSource(oscillator, gain, time);
   }
 
   private hiss(
@@ -127,8 +197,8 @@ export class SequencerAudio {
     filter.frequency.value = cutoff;
     const gain = this.envelope(bus, time, volume, 0.002, length);
     source.connect(filter).connect(gain);
-    source.onended = () => gain.disconnect();
     source.start(time, Math.random() * 0.5, length);
+    this.trackSource(source, gain, time);
   }
 
   private voice(bus: GainNode, track: number, pitch: Pitch, scale: Scale, time: number, step: number): void {

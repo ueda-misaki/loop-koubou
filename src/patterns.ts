@@ -131,14 +131,20 @@ function validPattern(value: unknown): value is Pattern {
   const { bpm, swing, scale, steps } = value as Pattern;
   return Number.isInteger(bpm) && bpm >= 80 && bpm <= 160
     && Number.isInteger(swing) && swing >= 0 && swing <= 50
-    && Object.hasOwn(scales, scale)
+    && typeof scale === 'string' && Object.hasOwn(scales, scale)
     && Array.isArray(steps) && steps.length === tracks.length
     && steps.every((row, track) => Array.isArray(row) && row.length === STEPS
       && row.every((cell) => cell === null || cell === 0 || (track >= 4 && (cell === 1 || cell === 2))));
 }
 
 export function readSlots(): (Slot | null)[] {
-  const stored: unknown = JSON.parse(localStorage.getItem(storageKey) ?? '[]');
+  const raw = localStorage.getItem(storageKey);
+  let stored: unknown;
+  try {
+    stored = raw === null ? null : JSON.parse(raw);
+  } catch {
+    stored = null;
+  }
   const slots = Array.isArray(stored) ? stored : [];
   return Array.from({ length: SLOT_COUNT }, (_, index) => {
     const slot = slots[index];

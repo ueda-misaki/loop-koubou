@@ -133,6 +133,7 @@ function renderSettings(): void {
 
 function applyPattern(next: Pattern): void {
   pattern = structuredClone(next);
+  audio?.refreshPattern();
   renderSettings();
   renderSteps();
 }
@@ -158,14 +159,12 @@ scale.addEventListener('change', () => {
   renderSteps();
 });
 element('clear').addEventListener('click', () => {
-  pattern.steps = blankSteps();
+  applyPattern({ ...pattern, steps: blankSteps() });
   preset.value = '';
-  renderSteps();
 });
 element('random').addEventListener('click', () => {
-  pattern.steps = randomSteps();
+  applyPattern({ ...pattern, steps: randomSteps() });
   preset.value = '';
-  renderSteps();
 });
 
 function renderSlots(index: number): void {
@@ -188,9 +187,9 @@ slot.addEventListener('change', () => {
 element('save').addEventListener('click', () => {
   const index = Number(slot.value);
   const name = slotName.value.trim() || `Loop ${stepText(index)}`;
-  const next = slots.slice();
-  next[index] = { name, pattern: structuredClone(pattern) };
   try {
+    const next = readSlots();
+    next[index] = { name, pattern: structuredClone(pattern) };
     writeSlots(next);
     slots = next;
     renderSlots(index);
@@ -225,7 +224,13 @@ async function togglePlayback(): Promise<void> {
     starting = true;
     audioStatus.hidden = true;
     try {
-      audio ??= new SequencerAudio();
+      audio ??= new SequencerAudio(() => {
+        playing = false;
+        showStep(-1);
+        renderTransport();
+        audioStatus.textContent = '音声が中断されました / Audio interrupted. Press Play to restart.';
+        audioStatus.hidden = false;
+      });
       await audio.start(() => pattern);
       playing = true;
     } catch (error) {
@@ -236,6 +241,10 @@ async function togglePlayback(): Promise<void> {
       starting = false;
     }
   }
+  renderTransport();
+}
+
+function renderTransport(): void {
   play.classList.toggle('playing', playing);
   element('play-icon').textContent = playing ? '■' : '▶';
   element('play-ja').textContent = playing ? '停止' : '再生';
