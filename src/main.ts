@@ -66,6 +66,7 @@ const rows: {
   pitchLabel?: HTMLElement;
   cells: HTMLButtonElement[];
 }[] = [];
+let activeCell: HTMLButtonElement | undefined;
 
 const guide = document.createElement('div');
 guide.className = 'step-row chord-guide';
@@ -123,13 +124,35 @@ tracks.forEach((track, index) => {
       label.append(pitchLabel);
     }
     row.append(label);
+    const gridRow = rows.length;
     const cells = Array.from({ length: STEPS }, (_, step) => {
       const cell = document.createElement('button');
       cell.type = 'button';
       cell.className = 'cell';
+      activeCell ??= cell;
+      cell.tabIndex = cell === activeCell ? 0 : -1;
+      cell.addEventListener('focus', () => {
+        if (activeCell) activeCell.tabIndex = -1;
+        cell.tabIndex = 0;
+        activeCell = cell;
+      });
+      cell.addEventListener('keydown', (event) => {
+        if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+        let nextRow = gridRow;
+        let nextStep = step;
+        switch (event.key) {
+          case 'ArrowUp': nextRow -= 1; break;
+          case 'ArrowDown': nextRow += 1; break;
+          case 'ArrowLeft': nextStep -= 1; break;
+          case 'ArrowRight': nextStep += 1; break;
+          default: return;
+        }
+        event.preventDefault();
+        rows[nextRow]?.cells[nextStep]?.focus();
+      });
       if (step % 4 === 0) cell.classList.add('beat');
       cell.addEventListener('click', () => {
-        const remove = pattern.steps[index][step] === pitch || fullPattern.steps[index][step] === pitch;
+        const remove = pattern.steps[index][step] === pitch;
         const key = index * STEPS + step;
         fullPattern.steps[index][step] = remove ? null : pitch;
         if (remove && intensityActive) omittedFills.add(key);
@@ -370,7 +393,7 @@ play.addEventListener('click', () => void togglePlayback());
 window.addEventListener('keydown', (event) => {
   if (event.code !== 'Space' || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   if (event.target instanceof HTMLElement
-    && event.target.closest('button:focus-visible, input, select, textarea, [contenteditable]')) return;
+    && event.target.closest('button.cell, button:focus-visible, input, select, textarea, [contenteditable]')) return;
   event.preventDefault();
   if (!event.repeat) void togglePlayback();
 });

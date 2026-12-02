@@ -21,14 +21,15 @@ export class SequencerAudio {
   readonly context = new AudioContext();
   readonly analyser = this.context.createAnalyser();
   private readonly master: DynamicsCompressorNode;
-  private readonly synth = new Synth(this.context, (source, gain, time) => this.trackSource(source, gain, time));
+  private readonly synth = new Synth(this.context, (source, gain, time, stepTime) =>
+    this.trackSource(source, gain, time, stepTime));
   private bus: GainNode | null = null;
   private timer = 0;
   private nextTime = 0;
   private nextStep = 0;
   private playhead = -1;
   private positions: { time: number; step: number }[] = [];
-  private readonly sources = new Map<AudioScheduledSourceNode, number>();
+  private readonly sources = new Map<AudioScheduledSourceNode, { time: number; stepTime: number }>();
 
   constructor(onPlaybackInterrupted: () => void) {
     this.analyser.fftSize = 1024;
@@ -40,18 +41,11 @@ export class SequencerAudio {
       const bus = this.bus;
       if (!bus || recovering === bus || this.context.state === 'running') return;
       recovering = bus;
-      let timeout = 0;
       try {
-        await Promise.race([
-          this.context.resume(),
-          new Promise<void>((resolve) => {
-            timeout = window.setTimeout(resolve, RESUME_TIMEOUT_MS);
-          }),
-        ]);
+        await this.resumeContext();
       } catch {
         // A rejected resume is handled by checking the context state below.
       } finally {
-        window.clearTimeout(timeout);
         if (recovering === bus) recovering = null;
       }
       if (this.bus === bus && !this.isRunning()) {
@@ -69,8 +63,22 @@ export class SequencerAudio {
     return this.context.state === 'running';
   }
 
+  private async resumeContext(): Promise<void> {
+    let timeout = 0;
+    try {
+      await Promise.race([
+        this.context.resume(),
+        new Promise<void>((resolve) => {
+          timeout = window.setTimeout(resolve, RESUME_TIMEOUT_MS);
+        }),
+      ]);
+    } finally {
+      window.clearTimeout(timeout);
+    }
+  }
+
   async start(readPattern: () => Pattern): Promise<void> {
-    await this.context.resume();
+    await this.resumeContext();
     if (!this.isRunning()) throw new Error('Audio context is unavailable.');
     const bus = this.context.createGain();
     bus.gain.value = 0.7;
@@ -124,8 +132,8 @@ export class SequencerAudio {
 
   refreshPattern(): void {
     const now = this.context.currentTime;
-    this.cancelQueuedSources(now);
-    const firstQueued = this.positions.findIndex(({ time }) => time >= now);
+    this.cancelQueuedSources(now, true);
+    const firstQueued = this.positions.findIndex(({ time }) => time > now);
     if (firstQueued === -1) return;
     const { time, step } = this.positions[firstQueued];
     this.nextTime = time;
@@ -133,16 +141,16 @@ export class SequencerAudio {
     this.positions.length = firstQueued;
   }
 
-  private cancelQueuedSources(now: number): void {
-    for (const [source, time] of this.sources) {
-      if (time < now) continue;
+  private cancelQueuedSources(now: number, preserveStartedSteps = false): void {
+    for (const [source, { time, stepTime }] of this.sources) {
+      if (preserveStartedSteps ? stepTime <= now : time < now) continue;
       source.stop(now);
       this.sources.delete(source);
     }
   }
 
-  private trackSource(source: AudioScheduledSourceNode, gain: GainNode, time: number): void {
-    this.sources.set(source, time);
+  private trackSource(source: AudioScheduledSourceNode, gain: GainNode, time: number, stepTime: number): void {
+    this.sources.set(source, { time, stepTime });
     source.onended = () => {
       this.sources.delete(source);
       gain.disconnect();
@@ -164,7 +172,9 @@ class Synth {
 
   constructor(
     private readonly context: BaseAudioContext,
-    private readonly trackSource: (source: AudioScheduledSourceNode, gain: GainNode, time: number) => void = () => {},
+    private readonly trackSource: (
+      source: AudioScheduledSourceNode, gain: GainNode, time: number, stepTime: number,
+    ) => void = () => {},
   ) {
     this.noise = context.createBuffer(1, context.sampleRate, context.sampleRate);
     const data = this.noise.getChannelData(0);
@@ -192,7 +202,7 @@ class Synth {
 
   private tone(
     bus: GainNode, time: number, type: OscillatorType, frequency: number,
-    volume: number, attack: number, length: number, cutoff?: number, endFrequency?: number,
+    volume: number, attack: number, length: number, cutoff?: number, endFrequency?: number, stepTime = time,
   ): void {
     const oscillator = this.context.createOscillator();
     const gain = this.envelope(bus, time, volume, attack, length);
@@ -210,11 +220,11 @@ class Synth {
     }
     oscillator.start(time);
     oscillator.stop(time + length + 0.005);
-    this.trackSource(oscillator, gain, time);
+    this.trackSource(oscillator, gain, time, stepTime);
   }
 
   private hiss(
-    bus: GainNode, time: number, type: BiquadFilterType, cutoff: number, volume: number, length: number,
+    bus: GainNode, time: number, type: BiquadFilterType, cutoff: number, volume: number, length: number, stepTime = time,
   ): void {
     const source = this.context.createBufferSource();
     const filter = this.context.createBiquadFilter();
@@ -224,7 +234,7 @@ class Synth {
     const gain = this.envelope(bus, time, volume, 0.002, length);
     source.connect(filter).connect(gain);
     source.start(time, Math.random() * 0.5, length);
-    this.trackSource(source, gain, time);
+    this.trackSource(source, gain, time, stepTime);
   }
 
   private metalMarimba(bus: GainNode, time: number, frequency: number): void {
@@ -249,7 +259,7 @@ class Synth {
     for (const [source, gain] of [[carrier, output], [modulator, modulation], [wobble, bend]] as const) {
       source.start(time);
       source.stop(time + decay + 0.005);
-      this.trackSource(source, gain, time);
+      this.trackSource(source, gain, time, time);
     }
   }
 
@@ -264,7 +274,7 @@ class Synth {
       case 1:
         this.tone(bus, time, 'triangle', 178, 0.22, 0.002, 0.10, undefined, 105);
         this.hiss(bus, time, 'bandpass', 1600, 0.56, 0.16);
-        this.hiss(bus, time + 0.013, 'highpass', 1300, 0.24, 0.08);
+        this.hiss(bus, time + 0.013, 'highpass', 1300, 0.24, 0.08, time);
         break;
       case 2:
         this.hiss(bus, time, 'highpass', 8000, 0.26, 0.048);
@@ -281,7 +291,7 @@ class Synth {
       case 6: {
         const [attack, echo] = pitches();
         this.tone(bus, time, 'triangle', hz(attack), 0.26, 0.003, 0.14);
-        this.tone(bus, time + step * 0.5, 'triangle', hz(echo), 0.15, 0.003, 0.11);
+        this.tone(bus, time + step * 0.5, 'triangle', hz(echo), 0.15, 0.003, 0.11, undefined, undefined, time);
         break;
       }
       case 7: {
