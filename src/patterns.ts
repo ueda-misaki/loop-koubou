@@ -28,6 +28,7 @@ export interface Pattern {
   swing: number;
   scale: Scale;
   steps: Cell[][];
+  harmony?: true;
 }
 export interface Slot {
   name: string;
@@ -152,10 +153,11 @@ const storageKey = 'loop-koubou.slots.v1';
 
 function validPattern(value: unknown): value is Pattern {
   if (typeof value !== 'object' || value === null) return false;
-  const { bpm, swing, scale, steps } = value as Pattern;
+  const { bpm, swing, scale, steps, harmony } = value as Pattern;
   return Number.isInteger(bpm) && bpm >= 80 && bpm <= 160
     && Number.isInteger(swing) && swing >= 0 && swing <= 50
     && typeof scale === 'string' && Object.hasOwn(scales, scale)
+    && (harmony === undefined || (harmony === true && scale !== 'chromatic'))
     && Array.isArray(steps) && (steps.length === 8 || steps.length === tracks.length)
     && steps.every((row, track) => Array.isArray(row) && row.length === STEPS
       && row.every((cell) => cell === null || cell === 0 || ('root' in tracks[track] && (cell === 1 || cell === 2))));

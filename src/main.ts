@@ -1,5 +1,6 @@
 import './style.css';
-import { SequencerAudio } from './audio';
+import { renderWav, SequencerAudio } from './audio';
+import { arrange, CHORD_STEPS, compose, guideChords, pitchesForVoice, VARIATIONS, type Mood } from './assist';
 import {
   blankSteps, note, noteName, presets, randomSteps, readSlots, SLOT_COUNT, STEPS, tracks, writeSlots,
   type Pattern, type Pitch, type Slot,
@@ -15,7 +16,10 @@ function element<T extends HTMLElement>(id: string): T {
   return result as T;
 }
 
-let pattern = structuredClone(presets[0].pattern);
+let fullPattern = structuredClone(presets[0].pattern);
+let pattern = fullPattern;
+let intensityActive = false;
+const omittedFills = new Set<number>();
 let slots: (Slot | null)[] = Array.from({ length: SLOT_COUNT }, () => null);
 let audio: SequencerAudio | undefined;
 let starting = false;
@@ -34,17 +38,21 @@ const slotStatus = element('slot-status');
 const audioStatus = element('audio-status');
 const reaction = element('reaction');
 const playReaction = element('play-reaction');
+const intensity = element<HTMLInputElement>('intensity');
+const resetIntensity = element<HTMLButtonElement>('reset-intensity');
+const assistReaction = element('assist-reaction');
 const reactions = {
+  compose: ['焼けた〜！ 私の星屑、いい音してるでしょ？', 'できたっ！ 真空ドラムまでごきげんだよ。', '今度の星煎餅もいい焼き色！ 聴いてみて。'],
   firstPlay: ['私の星煎餅、鳴らすよ〜！'],
   save: ['よし、私の棚にしまっとこ！', '保存できた！ この焼き加減、覚えとこ。', 'はい、星ひとつお取り置き！'],
   random: ['落とすよ〜、ほんとに落とすよ〜。星、ばらまいちゃえ！', '今の並び、私もちょっとびっくりした。', '星屑ひとつまみ。どんな音になるかな？'],
   clear: ['お皿ぴかぴか！ 次は何を焼こう？', '星をお掃除。つまみ食いは……内緒ね。', 'よし、まっさら。私、次の一音が楽しみ！'],
 };
-const reactionIndex = { firstPlay: 0, save: 0, random: 0, clear: 0 };
+const reactionIndex = { compose: 0, firstPlay: 0, save: 0, random: 0, clear: 0 };
 
 function react(event: keyof typeof reactions): void {
   const lines = reactions[event];
-  const status = event === 'firstPlay' ? playReaction : reaction;
+  const status = event === 'firstPlay' ? playReaction : event === 'compose' ? assistReaction : reaction;
   status.textContent = lines[reactionIndex[event]];
   reactionIndex[event] = (reactionIndex[event] + 1) % lines.length;
 }
@@ -58,6 +66,21 @@ const rows: {
   pitchLabel?: HTMLElement;
   cells: HTMLButtonElement[];
 }[] = [];
+
+const guide = document.createElement('div');
+guide.className = 'step-row chord-guide';
+const guideLabel = document.createElement('span');
+guideLabel.className = 'track-heading';
+guideLabel.textContent = 'コードガイド';
+guide.append(guideLabel);
+const chordLabels = Array.from({ length: STEPS / CHORD_STEPS }, () => {
+  const label = document.createElement('span');
+  label.className = 'chord-label';
+  label.style.gridColumn = `span ${CHORD_STEPS}`;
+  guide.append(label);
+  return label;
+});
+grid.append(guide);
 
 const numbers = document.createElement('div');
 numbers.className = 'step-row step-numbers';
@@ -106,11 +129,13 @@ tracks.forEach((track, index) => {
       cell.className = 'cell';
       if (step % 4 === 0) cell.classList.add('beat');
       cell.addEventListener('click', () => {
-        pattern.steps[index][step] = pattern.steps[index][step] === pitch ? null : pitch;
+        const remove = pattern.steps[index][step] === pitch || fullPattern.steps[index][step] === pitch;
+        const key = index * STEPS + step;
+        fullPattern.steps[index][step] = remove ? null : pitch;
+        if (remove && intensityActive) omittedFills.add(key);
+        else omittedFills.delete(key);
         preset.value = '';
-        for (const pitchRow of rows) {
-          if (pitchRow.track === index) setPressed(pitchRow, step);
-        }
+        updateArrangement();
       });
       columns[step].push(cell);
       row.append(cell);
@@ -127,12 +152,24 @@ function setPressed(row: typeof rows[number], step: number): void {
 }
 
 function renderSteps(): void {
+  const chords = guideChords(fullPattern);
+  chordLabels.forEach((label, segment) => { label.textContent = chords[segment].name; });
   for (const row of rows) {
     const track = tracks[row.track];
-    const pitch = row.pitchLabel ? noteName(note(row.track, row.pitch, pattern.scale)) : '';
-    if (row.pitchLabel) row.pitchLabel.textContent = pitch;
+    if (row.pitchLabel) {
+      row.pitchLabel.textContent = pattern.harmony ? `音 ${row.pitch + 1}`
+        : noteName(note(row.track, row.pitch, pattern.scale));
+    }
     row.cells.forEach((cell, step) => {
+      const midi = row.pitchLabel ? pitchesForVoice(pattern, row.track, row.pitch, step)[0] : undefined;
+      const chord = chords[Math.floor(step / CHORD_STEPS)];
+      const chordTone = midi !== undefined && chord.tones.includes(midi % 12);
+      const pitch = midi === undefined ? '' : noteName(midi);
+      cell.classList.toggle('chord-tone', chordTone);
+      cell.title = pitch ? `${pitch} · ${chord.name}` : '';
       cell.setAttribute('aria-label', [track.en, pitch, `Step ${step + 1}`].filter(Boolean).join(', '));
+      if (chordTone) cell.setAttribute('aria-description', `${chord.name} のコードの音`);
+      else cell.removeAttribute('aria-description');
       setPressed(row, step);
     });
   }
@@ -146,12 +183,68 @@ function renderSettings(): void {
   element('swing-value').textContent = `${swing.value}%`;
 }
 
-function applyPattern(next: Pattern): void {
-  pattern = structuredClone(next);
+function updateArrangement(): void {
+  pattern = intensityActive ? arrange(fullPattern, intensity.valueAsNumber, omittedFills) : fullPattern;
   audio?.refreshPattern();
-  renderSettings();
   renderSteps();
 }
+
+function resetArrangement(): void {
+  intensityActive = false;
+  omittedFills.clear();
+  intensity.value = '100';
+  element('intensity-value').textContent = intensity.value;
+  resetIntensity.disabled = true;
+  updateArrangement();
+}
+
+function applyPattern(next: Pattern): void {
+  fullPattern = structuredClone(next);
+  resetArrangement();
+  renderSettings();
+}
+
+intensity.addEventListener('input', () => {
+  intensityActive = true;
+  resetIntensity.disabled = false;
+  element('intensity-value').textContent = intensity.value;
+  updateArrangement();
+});
+resetIntensity.addEventListener('click', resetArrangement);
+
+const mood = element<HTMLSelectElement>('mood');
+const lastVariation = new Map<Mood, number>();
+element('compose').addEventListener('click', () => {
+  const selected = mood.value as Mood;
+  const previous = lastVariation.get(selected);
+  const variation = previous === undefined ? Math.floor(Math.random() * VARIATIONS)
+    : (previous + 1 + Math.floor(Math.random() * (VARIATIONS - 1))) % VARIATIONS;
+  lastVariation.set(selected, variation);
+  applyPattern(compose(selected, variation));
+  preset.value = '';
+  react('compose');
+});
+
+const exportButton = element<HTMLButtonElement>('export');
+const exportStatus = element('export-status');
+exportButton.addEventListener('click', async () => {
+  exportButton.disabled = true;
+  exportStatus.textContent = '星ふた回り、焼いてるよ〜。';
+  try {
+    const wav = await renderWav(pattern);
+    const url = URL.createObjectURL(wav);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'loop-koubou.wav';
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    exportStatus.textContent = '焼けたよ！ WAVに星ふた回り、入れといた！';
+  } catch {
+    exportStatus.textContent = 'あれ、WAVが焼けなかった。もう一回やってみて！';
+  } finally {
+    exportButton.disabled = false;
+  }
+});
 
 presets.forEach(({ name }, index) => preset.add(new Option(name, String(index))));
 preset.value = '0';
@@ -159,27 +252,28 @@ preset.addEventListener('change', () => {
   if (preset.value !== '') applyPattern(presets[Number(preset.value)].pattern);
 });
 bpm.addEventListener('input', () => {
-  pattern.bpm = bpm.valueAsNumber;
+  fullPattern.bpm = pattern.bpm = bpm.valueAsNumber;
   element('bpm-value').textContent = bpm.value;
   preset.value = '';
 });
 swing.addEventListener('input', () => {
-  pattern.swing = swing.valueAsNumber;
+  fullPattern.swing = pattern.swing = swing.valueAsNumber;
   element('swing-value').textContent = `${swing.value}%`;
   preset.value = '';
 });
 scale.addEventListener('change', () => {
-  pattern.scale = scale.value as Pattern['scale'];
+  fullPattern.scale = scale.value as Pattern['scale'];
+  if (fullPattern.scale === 'chromatic') delete fullPattern.harmony;
   preset.value = '';
-  renderSteps();
+  updateArrangement();
 });
 element('clear').addEventListener('click', () => {
-  applyPattern({ ...pattern, steps: blankSteps() });
+  applyPattern({ bpm: pattern.bpm, swing: pattern.swing, scale: pattern.scale, steps: blankSteps() });
   preset.value = '';
   react('clear');
 });
 element('random').addEventListener('click', () => {
-  applyPattern({ ...pattern, steps: randomSteps() });
+  applyPattern({ bpm: pattern.bpm, swing: pattern.swing, scale: pattern.scale, steps: randomSteps() });
   preset.value = '';
   react('random');
 });

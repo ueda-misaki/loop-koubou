@@ -88,6 +88,30 @@
 
       <p id="play-reaction" class="reaction" role="status"></p>
 
+      <section class="panel assist" aria-label="初心者アシスト">
+        <div class="assist-compose">
+          <label class="select-control" for="mood">
+            <span class="field-label">ムード</span>
+            <select id="mood">
+              <option value="genki">元気</option>
+              <option value="chill">チル</option>
+              <option value="cool">かっこいい</option>
+            </select>
+          </label>
+          <div class="actions"><button id="compose" type="button">おまかせ作曲</button></div>
+        </div>
+        <div class="assist-arrange">
+          <label class="range-control" for="intensity">
+            <span class="field-label">盛り上げスライダー<output id="intensity-value" for="intensity">100</output></span>
+            <input id="intensity" type="range" min="0" max="100" value="100" />
+          </label>
+          <div class="actions"><button id="reset-intensity" type="button" disabled>元の編成</button></div>
+        </div>
+        <div class="actions"><button id="export" type="button">WAV書き出し</button></div>
+        <p id="assist-reaction" class="reaction" role="status"></p>
+        <p id="export-status" class="slot-status" role="status"></p>
+      </section>
+
       <section class="panel sequencer" aria-labelledby="sequence-title">
         <div class="panel-header">
           <h2 id="sequence-title">ステップ</h2>

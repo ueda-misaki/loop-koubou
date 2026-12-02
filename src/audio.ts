@@ -1,4 +1,16 @@
-import { note, STEPS, type Pattern, type Pitch, type Scale } from './patterns';
+import { pitchesForVoice } from './assist';
+import { STEPS, type Pattern, type Pitch } from './patterns';
+
+function stepDuration({ bpm, swing }: Pattern, step: number): number {
+  return (60 / bpm / 4) * (1 + (step % 2 === 0 ? 1 : -1) * swing / 100);
+}
+
+function compressorFor(context: BaseAudioContext): DynamicsCompressorNode {
+  const compressor = context.createDynamicsCompressor();
+  compressor.threshold.value = -12;
+  compressor.ratio.value = 4;
+  return compressor;
+}
 
 const LOOKAHEAD = 0.1;
 const TICK_MS = 25;
@@ -9,7 +21,7 @@ export class SequencerAudio {
   readonly context = new AudioContext();
   readonly analyser = this.context.createAnalyser();
   private readonly master: DynamicsCompressorNode;
-  private readonly noise = this.context.createBuffer(1, this.context.sampleRate, this.context.sampleRate);
+  private readonly synth = new Synth(this.context, (source, gain, time) => this.trackSource(source, gain, time));
   private bus: GainNode | null = null;
   private timer = 0;
   private nextTime = 0;
@@ -20,13 +32,8 @@ export class SequencerAudio {
 
   constructor(onPlaybackInterrupted: () => void) {
     this.analyser.fftSize = 1024;
-    const compressor = this.context.createDynamicsCompressor();
-    compressor.threshold.value = -12;
-    compressor.ratio.value = 4;
-    compressor.connect(this.analyser).connect(this.context.destination);
-    this.master = compressor;
-    const data = this.noise.getChannelData(0);
-    for (let index = 0; index < data.length; index += 1) data[index] = Math.random() * 2 - 1;
+    this.master = compressorFor(this.context);
+    this.master.connect(this.analyser).connect(this.context.destination);
 
     let recovering: GainNode | null = null;
     const recover = async () => {
@@ -81,14 +88,11 @@ export class SequencerAudio {
       }
 
       while (this.nextTime < now + LOOKAHEAD) {
-        const { bpm, swing, scale, steps } = readPattern();
+        const pattern = readPattern();
         const step = this.nextStep;
         const time = this.nextTime;
-        const duration = (60 / bpm / 4) * (1 + (step % 2 === 0 ? 1 : -1) * swing / 100);
-        steps.forEach((row, track) => {
-          const pitch = row[step];
-          if (pitch !== null) this.voice(bus, track, pitch, scale, time, duration);
-        });
+        const duration = stepDuration(pattern, step);
+        this.synth.schedule(bus, pattern, step, time, duration);
         this.positions.push({ time, step });
         if (this.positions.length > STEPS) this.positions.shift();
         this.nextTime += duration;
@@ -151,6 +155,27 @@ export class SequencerAudio {
       this.playhead = this.positions.shift()!.step;
     }
     return this.playhead;
+  }
+
+}
+
+class Synth {
+  private readonly noise: AudioBuffer;
+
+  constructor(
+    private readonly context: BaseAudioContext,
+    private readonly trackSource: (source: AudioScheduledSourceNode, gain: GainNode, time: number) => void = () => {},
+  ) {
+    this.noise = context.createBuffer(1, context.sampleRate, context.sampleRate);
+    const data = this.noise.getChannelData(0);
+    for (let index = 0; index < data.length; index += 1) data[index] = Math.random() * 2 - 1;
+  }
+
+  schedule(bus: GainNode, pattern: Pattern, step: number, time: number, duration: number): void {
+    pattern.steps.forEach((row, track) => {
+      const pitch = row[step];
+      if (pitch !== null) this.voice(bus, pattern, track, pitch, step, time, duration);
+    });
   }
 
   private envelope(
@@ -228,7 +253,10 @@ export class SequencerAudio {
     }
   }
 
-  private voice(bus: GainNode, track: number, pitch: Pitch, scale: Scale, time: number, step: number): void {
+  private voice(
+    bus: GainNode, pattern: Pattern, track: number, pitch: Pitch, index: number, time: number, step: number,
+  ): void {
+    const pitches = () => pitchesForVoice(pattern, track, pitch, index);
     switch (track) {
       case 0:
         this.tone(bus, time, 'sine', 155, 0.95, 0.003, 0.29, undefined, 44);
@@ -245,19 +273,20 @@ export class SequencerAudio {
         this.hiss(bus, time, 'highpass', 5900, 0.29, 0.32);
         break;
       case 4:
-        this.tone(bus, time, 'sawtooth', hz(note(track, pitch, scale)), 0.40, 0.008, step * 1.1, 820);
+        this.tone(bus, time, 'sawtooth', hz(pitches()[0]), 0.40, 0.008, step * 1.1, 820);
         break;
       case 5:
-        this.tone(bus, time, 'square', hz(note(track, pitch, scale)), 0.16, 0.008, step * 1.25, 2200);
+        this.tone(bus, time, 'square', hz(pitches()[0]), 0.16, 0.008, step * 1.25, 2200);
         break;
-      case 6:
-        this.tone(bus, time, 'triangle', hz(note(track, pitch, scale)), 0.26, 0.003, 0.14);
-        this.tone(bus, time + step * 0.5, 'triangle', hz(note(track, pitch, scale, 2)), 0.15, 0.003, 0.11);
+      case 6: {
+        const [attack, echo] = pitches();
+        this.tone(bus, time, 'triangle', hz(attack), 0.26, 0.003, 0.14);
+        this.tone(bus, time + step * 0.5, 'triangle', hz(echo), 0.15, 0.003, 0.11);
         break;
+      }
       case 7: {
-        const offsets = scale === 'chromatic' ? [0, 4, 7] : [0, 2, 3];
-        for (const offset of offsets) {
-          this.tone(bus, time, 'triangle', hz(note(track, pitch, scale, offset)), 0.135, 0.035, step * 3.1, 1450);
+        for (const midi of pitches()) {
+          this.tone(bus, time, 'triangle', hz(midi), 0.135, 0.035, step * 3.1, 1450);
         }
         break;
       }
@@ -266,8 +295,49 @@ export class SequencerAudio {
         this.hiss(bus, time, 'bandpass', 470, 0.38, 0.075);
         break;
       case 9:
-        this.metalMarimba(bus, time, hz(note(track, pitch, scale)));
+        this.metalMarimba(bus, time, hz(pitches()[0]));
         break;
     }
   }
+}
+
+export async function renderWav(pattern: Pattern): Promise<Blob> {
+  const sampleRate = 44100;
+  const frames = Math.round(sampleRate * (60 / pattern.bpm / 4) * STEPS * 2);
+  const context = new OfflineAudioContext(1, frames, sampleRate);
+  const bus = context.createGain();
+  bus.gain.value = 0.7;
+  bus.connect(compressorFor(context)).connect(context.destination);
+  const synth = new Synth(context);
+  let time = 0;
+  for (let index = 0; index < STEPS * 2; index += 1) {
+    const step = index % STEPS;
+    const duration = stepDuration(pattern, step);
+    synth.schedule(bus, pattern, step, time, duration);
+    time += duration;
+  }
+
+  const rendered = await context.startRendering();
+  const samples = rendered.getChannelData(0);
+  const peak = samples.reduce((maximum, sample) => Math.max(maximum, Math.abs(sample)), 0);
+  const outputGain = peak > 0.98 ? 0.98 / peak : 1;
+  const data = new DataView(new ArrayBuffer(44 + samples.length * 2));
+  data.setUint32(0, 0x52494646); // RIFF
+  data.setUint32(4, data.byteLength - 8, true);
+  data.setUint32(8, 0x57415645); // WAVE
+  data.setUint32(12, 0x666d7420); // fmt
+  data.setUint32(16, 16, true);
+  data.setUint16(20, 1, true); // PCM
+  data.setUint16(22, 1, true); // mono
+  data.setUint32(24, sampleRate, true);
+  data.setUint32(28, sampleRate * 2, true);
+  data.setUint16(32, 2, true);
+  data.setUint16(34, 16, true);
+  data.setUint32(36, 0x64617461); // data
+  data.setUint32(40, samples.length * 2, true);
+  samples.forEach((sample, index) => {
+    const value = sample * outputGain;
+    data.setInt16(44 + index * 2, Math.round(value * (value < 0 ? 32768 : 32767)), true);
+  });
+  return new Blob([data.buffer], { type: 'audio/wav' });
 }
