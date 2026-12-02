@@ -154,13 +154,14 @@ export class SequencerAudio {
   }
 
   private envelope(
-    bus: GainNode, time: number, peak: number, attack: number, length: number,
+    destination: GainNode | AudioParam, time: number, peak: number, attack: number, length: number,
   ): GainNode {
     const gain = this.context.createGain();
     gain.gain.setValueAtTime(0, time);
     gain.gain.linearRampToValueAtTime(peak, time + attack);
     gain.gain.exponentialRampToValueAtTime(0.0001, time + length);
-    gain.connect(bus);
+    if (destination instanceof AudioParam) gain.connect(destination);
+    else gain.connect(destination);
     return gain;
   }
 
@@ -201,6 +202,32 @@ export class SequencerAudio {
     this.trackSource(source, gain, time);
   }
 
+  private metalMarimba(bus: GainNode, time: number, frequency: number): void {
+    const decay = 0.36;
+    const carrier = this.context.createOscillator();
+    const modulator = this.context.createOscillator();
+    const wobble = this.context.createOscillator();
+    const output = this.envelope(bus, time, 0.29, 0.003, decay);
+    const modulation = this.envelope(carrier.frequency, time, frequency * 2.2, 0.002, 0.19);
+    const bend = this.context.createGain();
+    bend.gain.value = 42;
+
+    carrier.frequency.value = frequency;
+    modulator.frequency.value = frequency * 3.51;
+    wobble.frequency.value = 4.2;
+    wobble.connect(bend);
+    bend.connect(carrier.detune);
+    bend.connect(modulator.detune);
+    modulator.connect(modulation);
+    carrier.connect(output);
+
+    for (const [source, gain] of [[carrier, output], [modulator, modulation], [wobble, bend]] as const) {
+      source.start(time);
+      source.stop(time + decay + 0.005);
+      this.trackSource(source, gain, time);
+    }
+  }
+
   private voice(bus: GainNode, track: number, pitch: Pitch, scale: Scale, time: number, step: number): void {
     switch (track) {
       case 0:
@@ -234,6 +261,13 @@ export class SequencerAudio {
         }
         break;
       }
+      case 8:
+        this.tone(bus, time, 'sine', 228, 0.65, 0.003, 0.21, undefined, 57);
+        this.hiss(bus, time, 'bandpass', 470, 0.38, 0.075);
+        break;
+      case 9:
+        this.metalMarimba(bus, time, hz(note(track, pitch, scale)));
+        break;
     }
   }
 }

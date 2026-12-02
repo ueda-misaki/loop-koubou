@@ -20,6 +20,7 @@ let slots: (Slot | null)[] = Array.from({ length: SLOT_COUNT }, () => null);
 let audio: SequencerAudio | undefined;
 let starting = false;
 let playing = false;
+let hasPlayed = false;
 let highlighted = -1;
 
 const grid = element('grid');
@@ -31,6 +32,22 @@ const slot = element<HTMLSelectElement>('slot');
 const slotName = element<HTMLInputElement>('slot-name');
 const slotStatus = element('slot-status');
 const audioStatus = element('audio-status');
+const reaction = element('reaction');
+const playReaction = element('play-reaction');
+const reactions = {
+  firstPlay: ['私の星煎餅、鳴らすよ〜！'],
+  save: ['よし、私の棚にしまっとこ！', '保存できた！ この焼き加減、覚えとこ。', 'はい、星ひとつお取り置き！'],
+  random: ['落とすよ〜、ほんとに落とすよ〜。星、ばらまいちゃえ！', '今の並び、私もちょっとびっくりした。', '星屑ひとつまみ。どんな音になるかな？'],
+  clear: ['お皿ぴかぴか！ 次は何を焼こう？', '星をお掃除。つまみ食いは……内緒ね。', 'よし、まっさら。私、次の一音が楽しみ！'],
+};
+const reactionIndex = { firstPlay: 0, save: 0, random: 0, clear: 0 };
+
+function react(event: keyof typeof reactions): void {
+  const lines = reactions[event];
+  const status = event === 'firstPlay' ? playReaction : reaction;
+  status.textContent = lines[reactionIndex[event]];
+  reactionIndex[event] = (reactionIndex[event] + 1) % lines.length;
+}
 const play = element<HTMLButtonElement>('play');
 const load = element<HTMLButtonElement>('load');
 const position = element('position');
@@ -46,7 +63,7 @@ const numbers = document.createElement('div');
 numbers.className = 'step-row step-numbers';
 const trackHeading = document.createElement('span');
 trackHeading.className = 'track-heading';
-trackHeading.innerHTML = 'トラック <small>TRACK</small>';
+trackHeading.textContent = 'トラック';
 numbers.append(trackHeading);
 const stepText = (step: number) => String(step + 1).padStart(2, '0');
 for (let step = 0; step < STEPS; step += 1) {
@@ -69,9 +86,7 @@ tracks.forEach((track, index) => {
   identity.className = 'track-name';
   const title = document.createElement('span');
   title.textContent = track.ja;
-  const subtitle = document.createElement('small');
-  subtitle.textContent = track.en;
-  identity.append(title, subtitle);
+  identity.append(title);
 
   pitches.forEach((pitch, rowIndex) => {
     const row = document.createElement('div');
@@ -161,15 +176,17 @@ scale.addEventListener('change', () => {
 element('clear').addEventListener('click', () => {
   applyPattern({ ...pattern, steps: blankSteps() });
   preset.value = '';
+  react('clear');
 });
 element('random').addEventListener('click', () => {
   applyPattern({ ...pattern, steps: randomSteps() });
   preset.value = '';
+  react('random');
 });
 
 function renderSlots(index: number): void {
   slot.replaceChildren(...slots.map((saved, number) =>
-    new Option(`${stepText(number)} · ${saved?.name ?? '空き / Empty'}`, String(number))));
+    new Option(`${stepText(number)} · ${saved?.name ?? '空き。星、置いてみる？'}`, String(number))));
   slot.value = String(index);
   slotName.value = slots[index]?.name ?? '';
   load.disabled = slots[index] === null;
@@ -177,7 +194,7 @@ function renderSlots(index: number): void {
 try {
   slots = readSlots();
 } catch {
-  slotStatus.textContent = '保存済みスロットを読み込めませんでした / Could not read saved slots.';
+  slotStatus.textContent = 'あれ、棚が開かない。保存した星を読めなかったよ。';
 }
 renderSlots(0);
 slot.addEventListener('change', () => {
@@ -193,9 +210,10 @@ element('save').addEventListener('click', () => {
     writeSlots(next);
     slots = next;
     renderSlots(index);
-    slotStatus.textContent = `保存しました / Saved “${name}”.`;
+    slotStatus.textContent = '';
+    react('save');
   } catch {
-    slotStatus.textContent = '保存できませんでした / Could not save to browser storage.';
+    slotStatus.textContent = 'あれ、棚に入らない。ブラウザに保存できなかったよ。';
   }
 });
 load.addEventListener('click', () => {
@@ -203,7 +221,7 @@ load.addEventListener('click', () => {
   if (!saved) return;
   applyPattern(saved.pattern);
   preset.value = '';
-  slotStatus.textContent = `読み込みました / Loaded “${saved.name}”.`;
+  slotStatus.textContent = `「${saved.name}」を棚から出したよ！`;
 });
 
 function showStep(step: number): void {
@@ -228,14 +246,18 @@ async function togglePlayback(): Promise<void> {
         playing = false;
         showStep(-1);
         renderTransport();
-        audioStatus.textContent = '音声が中断されました / Audio interrupted. Press Play to restart.';
+        audioStatus.textContent = 'あれ、音が止まっちゃった。もう一回、再生してみて！';
         audioStatus.hidden = false;
       });
       await audio.start(() => pattern);
       playing = true;
+      if (!hasPlayed) {
+        react('firstPlay');
+        hasPlayed = true;
+      }
     } catch (error) {
       audio?.stop();
-      audioStatus.textContent = `音声を開始できませんでした / Could not start audio. ${String(error)}`;
+      audioStatus.textContent = `あれ、音が起きないみたい。もう一回、再生してみて！ ${String(error)}`;
       audioStatus.hidden = false;
     } finally {
       starting = false;
@@ -248,7 +270,6 @@ function renderTransport(): void {
   play.classList.toggle('playing', playing);
   element('play-icon').textContent = playing ? '■' : '▶';
   element('play-ja').textContent = playing ? '停止' : '再生';
-  element('play-en').textContent = playing ? 'STOP' : 'PLAY';
 }
 
 play.addEventListener('click', () => void togglePlayback());
@@ -271,7 +292,7 @@ function draw(): void {
   const height = canvas.height;
   drawing!.clearRect(0, 0, width, height);
   drawing!.beginPath();
-  drawing!.strokeStyle = '#30313d';
+  drawing!.strokeStyle = '#d8c7b5';
   drawing!.lineWidth = 1;
   for (let line = 1; line < 4; line += 1) {
     drawing!.moveTo(width * line / 4, 0);
@@ -280,7 +301,7 @@ function draw(): void {
   drawing!.stroke();
 
   drawing!.beginPath();
-  drawing!.strokeStyle = '#b5f883';
+  drawing!.strokeStyle = '#b03060';
   drawing!.lineWidth = Math.max(1, devicePixelRatio * 1.2);
   if (playing && audio) {
     audio.analyser.getByteTimeDomainData(samples);

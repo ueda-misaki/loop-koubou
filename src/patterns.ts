@@ -2,14 +2,16 @@ export const STEPS = 16;
 export const SLOT_COUNT = 8;
 
 export const tracks = [
-  { ja: 'キック', en: 'Kick', color: '#ff9777' },
-  { ja: 'スネア', en: 'Snare / Clap', color: '#ffbd80' },
-  { ja: 'クローズハット', en: 'Closed Hat', color: '#f1dc84' },
-  { ja: 'オープンハット', en: 'Open Hat', color: '#b9e689' },
-  { ja: 'ベース', en: 'Bass', color: '#8debc9', root: 36 },
-  { ja: 'リード', en: 'Lead', color: '#8ddcff', root: 60 },
-  { ja: 'プラック', en: 'Pluck', color: '#ada5ff', root: 72 },
-  { ja: 'パッド', en: 'Pad', color: '#f8a5e1', root: 48 },
+  { ja: 'キック', en: 'Kick', color: '#d98a9e' },
+  { ja: 'スネア', en: 'Snare / Clap', color: '#d98a9e' },
+  { ja: 'クローズハット', en: 'Closed Hat', color: '#9caf88' },
+  { ja: 'オープンハット', en: 'Open Hat', color: '#9caf88' },
+  { ja: 'ベース', en: 'Bass', color: '#9caf88', root: 36 },
+  { ja: 'リード', en: 'Lead', color: '#d98a9e', root: 60 },
+  { ja: 'プラック', en: 'Pluck', color: '#a79bc4', root: 72 },
+  { ja: 'パッド', en: 'Pad', color: '#9caf88', root: 48 },
+  { ja: '真空ドラム', en: 'Vacuum Drum', color: '#d98a9e' },
+  { ja: '液体金属マリンバ', en: 'Liquid-Metal Marimba', color: '#9caf88', root: 72 },
 ] as const;
 
 export const scales = {
@@ -71,6 +73,8 @@ export const presets = [
     '.... 2.3. .... 2.1.',
     '..1. .... ..2. ...3',
     '1... .... 3... ....',
+    '.... ...x .... ....',
+    '.... .... .1.. .3..',
   ]) },
   { name: 'Night Drive', pattern: pattern(108, 18, 'minor', [
     'x... x... x... x...',
@@ -81,6 +85,8 @@ export const presets = [
     '.... ..2. 3... ..2.',
     '...1 ...2 ...3 ...2',
     '1... .... 3... ....',
+    '.... ..x. .... ..x.',
+    '..1. .... ..2. ....',
   ]) },
   { name: 'Kawaii Pop', pattern: pattern(146, 6, 'major', [
     'x... ..x. x... ..x.',
@@ -91,6 +97,8 @@ export const presets = [
     '2.3. ..2. 3.2. ..1.',
     '.1.3 .2.. .1.3 .2.3',
     '1... .... 3... ..2.',
+    '.... .x.. .... .x..',
+    '.... 1..2 .... 3..1',
   ]) },
   { name: 'Minimal Techno', pattern: pattern(132, 20, 'minor', [
     'x... x... x... x...',
@@ -101,6 +109,20 @@ export const presets = [
     '.... .... ...2 ....',
     '...1 .... .2.. ....',
     '.... 1... .... ....',
+    '.... .... .... ...x',
+    '.... .1.. .... .2..',
+  ]) },
+  { name: '星煎餅ブレイク', pattern: pattern(158, 8, 'major', [
+    'x... ..x. x... .x..',
+    '.... x... ...x x...',
+    'x.x. ..xx x.x. ..xx',
+    '.... ..x. .... ..x.',
+    '1... ..1. 3..3 .2..',
+    '..2. .... 3... ..2.',
+    '...1 .2.. .... ...3',
+    '1... .... 3... ....',
+    '...x .x.. ..x. ...x',
+    '1.2. ..3. .2.1 .3.2',
   ]) },
 ];
 
@@ -120,6 +142,8 @@ export function randomSteps(): Cell[][] {
     if (subdivision === 2 && (beat === 0 || chance(0.65))) steps[5][step] = motif[(beat + 2) % 4];
     if (subdivision === 3 && (beat === 1 || chance(0.5))) steps[6][step] = motif[beat];
     if (subdivision === 0 && beat % 2 === 0) steps[7][step] = motif[beat];
+    if (subdivision === 3 && chance(0.4)) steps[8][step] = 0;
+    if (subdivision === 1 && chance(0.55)) steps[9][step] = motif[(beat + 1) % 4];
   }
   return steps;
 }
@@ -132,9 +156,9 @@ function validPattern(value: unknown): value is Pattern {
   return Number.isInteger(bpm) && bpm >= 80 && bpm <= 160
     && Number.isInteger(swing) && swing >= 0 && swing <= 50
     && typeof scale === 'string' && Object.hasOwn(scales, scale)
-    && Array.isArray(steps) && steps.length === tracks.length
+    && Array.isArray(steps) && (steps.length === 8 || steps.length === tracks.length)
     && steps.every((row, track) => Array.isArray(row) && row.length === STEPS
-      && row.every((cell) => cell === null || cell === 0 || (track >= 4 && (cell === 1 || cell === 2))));
+      && row.every((cell) => cell === null || cell === 0 || ('root' in tracks[track] && (cell === 1 || cell === 2))));
 }
 
 export function readSlots(): (Slot | null)[] {
@@ -148,7 +172,12 @@ export function readSlots(): (Slot | null)[] {
   const slots = Array.isArray(stored) ? stored : [];
   return Array.from({ length: SLOT_COUNT }, (_, index) => {
     const slot = slots[index];
-    return typeof slot?.name === 'string' && validPattern(slot.pattern) ? slot : null;
+    if (typeof slot?.name !== 'string' || !validPattern(slot.pattern)) return null;
+    const { steps } = slot.pattern;
+    return {
+      name: slot.name,
+      pattern: { ...slot.pattern, steps: [...steps, ...blankSteps().slice(steps.length)] },
+    };
   });
 }
 
