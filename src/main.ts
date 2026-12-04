@@ -19,6 +19,7 @@ function element<T extends HTMLElement>(id: string): T {
 let fullPattern = structuredClone(presets[0].pattern);
 let pattern = fullPattern;
 let intensityActive = false;
+let composeUndo: Pattern | null = null;
 const omittedFills = new Set<number>();
 let slots: (Slot | null)[] = Array.from({ length: SLOT_COUNT }, () => null);
 let audio: SequencerAudio | undefined;
@@ -215,10 +216,23 @@ function updateArrangement(): void {
 function resetArrangement(): void {
   intensityActive = false;
   omittedFills.clear();
+  composeUndo = null;
   intensity.value = '100';
   element('intensity-value').textContent = intensity.value;
   resetIntensity.disabled = true;
   updateArrangement();
+}
+
+// 「元の編成」: おまかせ作曲の直後なら作曲前の編成に戻し、
+// それ以外（盛り上げスライダーだけ動かした場合）は従来どおり盛り上げ100%に戻す。
+function restoreOriginal(): void {
+  if (composeUndo) {
+    const previous = composeUndo;
+    composeUndo = null;
+    applyPattern(previous);
+  } else {
+    resetArrangement();
+  }
 }
 
 function applyPattern(next: Pattern): void {
@@ -233,7 +247,7 @@ intensity.addEventListener('input', () => {
   element('intensity-value').textContent = intensity.value;
   updateArrangement();
 });
-resetIntensity.addEventListener('click', resetArrangement);
+resetIntensity.addEventListener('click', restoreOriginal);
 
 const mood = element<HTMLSelectElement>('mood');
 const lastVariation = new Map<Mood, number>();
@@ -243,7 +257,12 @@ element('compose').addEventListener('click', () => {
   const variation = previous === undefined ? Math.floor(Math.random() * VARIATIONS)
     : (previous + 1 + Math.floor(Math.random() * (VARIATIONS - 1))) % VARIATIONS;
   lastVariation.set(selected, variation);
+  // applyPattern は内部で resetArrangement を呼んで composeUndo を消すため、
+  // 作曲前の編成は applyPattern のあとに退避する（1段だけの取り消し）。
+  const beforeCompose = structuredClone(fullPattern);
   applyPattern(compose(selected, variation));
+  composeUndo = beforeCompose;
+  resetIntensity.disabled = false;
   preset.value = '';
   react('compose');
 });
